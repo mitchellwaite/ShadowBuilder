@@ -79,8 +79,7 @@ zeroed, as copies differ only there.
 
 ## SB 10375 patches
 
-`sb_10375.bin` is built from `src/2BL/10375/sb_shadowboot.S` in xbox360_xebuild_patches. That source was committed there
-but not pushed to GitHub as of 2026-12-26.
+`sb_10375.bin` is built from `src/2BL/10375/sb_shadowboot.S` in xbox360_xebuild_patches.
 
 | Offset | Stock | Patched | What it does |
 |---|---|---|---|
@@ -138,7 +137,7 @@ header, at 0xCB0.
 Worked out on 2026-12-26 from the 17559 hypervisor and the extra SB patches in `mate_17559`. Not tried on a console.
 
 Four things stop retail 17559 from booting normally. All are fixed in xbox360_xebuild_patches'
-`khv_17559_shadowboot.S` (not committed there yet), so this tool needs no change:
+`khv_17559_shadowboot.S`, so this tool needs no change:
 
 | Problem | Affects | Fix |
 |---|---|---|
@@ -186,7 +185,7 @@ Built on 2026-12-26 into `output/`, which git ignores. Not run yet. Both use ret
 | Image | SB | For | SHA-256 |
 |---|---|---|---|
 | `xboxromw2d.bin` | stock | devkit, zero-fuse | `89fca0409c08c18c29787f64cadd782c10ae8c9023faa1df6f8eaba021c479be` |
-| `xboxromtw2d.bin` | patched, with the older [SB set](#sb-10375-patches) | test kit, retail | `0c1496c6d44f83324e8154af16c35dafd3c939fd0798e152788d94d201504233` |
+| `xboxromtw2d.bin` | patched | test kit, retail | `126df31122c12fde3b2aab90f673e3cfa6d4ab08d315834ac9d5623d1a89000c` |
 
 Everything is loaded from `\Device\Harddisk0\Partition1\Filesystems\17559`. The patches are in
 `src/KHV/17559/inc/sysroot_hdd.S` in xbox360_xebuild_patches, apart from the `launch.xex` path, which is in
