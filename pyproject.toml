@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shadowbuilder"
+version = "0.1.0"
+description = "Builds shadowboot images for the Xbox 360"
+readme = "README.md"
+requires-python = ">=3.10"
+
+[project.scripts]
+shadowbuilder = "shadowbuilder.cli:main"
+
+[tool.setuptools]
+packages = ["shadowbuilder"]
+package-data = { shadowbuilder = ["patches/*.bin"] }

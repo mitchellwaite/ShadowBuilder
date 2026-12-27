@@ -1,0 +1,14 @@
+# Microsoft binaries, keys and built ROMs
+*.bin
+!/shadowbuilder/patches/*.bin
+/bootloaders/*
+!/bootloaders/.gitkeep
+/keys/*
+!/keys/.gitkeep
+
+# Python
+__pycache__/
+*.egg-info/
+.venv/
+build/
+dist/
