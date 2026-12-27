@@ -5,6 +5,7 @@
 !/bootloaders/.gitkeep
 /keys/*
 !/keys/.gitkeep
+/output/
 
 # Python
 __pycache__/

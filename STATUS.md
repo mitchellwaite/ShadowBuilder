@@ -2,9 +2,10 @@
 
 ## Now (2026-12-26)
 
-The tool builds complete images, and **retail 17559 has booted to the dashboard on a console.** It loaded its system
-files from the hard drive. The latest images haven't been run yet. They also load `bootanim.xex`, `launch.xex` and the
-`.xexp1` and `.xttp1` patches from there.
+The tool builds complete images, and **retail 17559 boots on a console, from the hard drive or from flash.** The hard
+drive image that booted was an earlier one. The latest also loads `bootanim.xex`, `launch.xex` and the `.xexp1` and
+`.xttp1` patches from there, and has no recorded run yet. The flash image that booted is for consoles with 17559 in
+patch slot 2.
 
 - Decompresses a CE or SE, patches it, and compresses it again as an SE
 - Patches the SD, updates its SE hash, and signs it when `SB_priv.bin` is there
@@ -226,6 +227,33 @@ The folder's string is at 0x80166C40. The `bootanim.xex` path is the same string
   fonts aren't signed with the retail key, but have the same characters, shapes and widths as the 17559 fonts with their
   patches. They work on a console. XAM ignores an `.xttp1` that was made for a different font.
 
+### 17559 images for consoles already on 17559
+
+Built on 2026-12-26. **The slot 2 version boots on a console** with 17559 in its second patch slot. The slot 1 version
+hasn't been run yet. They load everything from `\Device\Flash`, using `khv_17559_shadowboot.bin` without the eight
+patches in `sysroot_hdd.S` (1364 bytes, 65 patches). There's one patch set for each patch slot, and they differ by one
+instruction in the flag fixer (0xB510).
+
+| Folder in `output/` | Patch set | Flag | Files it uses |
+|---|---|---|---|
+| `17559_flash` | `khv_17559_shadowboot_flash.bin` | 0x1000, slot 1 | `.xexp1`, `.xttp1` |
+| `17559_flash_slot2` | `khv_17559_shadowboot_flash_slot2.bin` | 0x2000, slot 2 | `.xexp2`, `.xttp2` |
+
+| Image | SB | For | SHA-256 |
+|---|---|---|---|
+| `17559_flash/xboxromw2d.bin` | stock | devkit, zero-fuse | `014eb7d316e176cd6962dc2a745bb536177c4d2d81f41a48e2f6ea4991c563c5` |
+| `17559_flash/xboxromtw2d.bin` | patched | test kit, retail | `122819665ff0ea3db70dc7d224aab64dcff6c2ebd3e5602c6ab2b3682f754224` |
+| `17559_flash_slot2/xboxromw2d.bin` | stock | devkit, zero-fuse | `afe30d875fece97705004dadce3f62cc1d5f217c225438c1825e73e7646dd92b` |
+| `17559_flash_slot2/xboxromtw2d.bin` | patched | test kit, retail | `d2986d0420858d4b424cea07d2366e2dc860d3491d1256c51cce0905fb8e366c` |
+
+- The NAND must have 17559 on it. On another version this will most likely hang after the boot animation, as the first
+  console run did.
+- The slot must match the NAND's files. With the wrong one the patches are ignored, leaving `aac`, `ximedic` and the
+  fonts without them. The other system files are complete, so they don't depend on it.
+- The kernel and XAM check 0x1000 before 0x2000, so only one of them can be set.
+- `HalpFlagsInitialization` (0x8015C008) reads the header of the slot that isn't in use. `XeKeysSaveSystemUpdate`
+  (0x80109DF0) picks where to save an update from the same flag, but only checks for 0x1000.
+
 ## SD 12611 instead of 17489
 
 Compared by disassembling both, on 2026-12-26:
@@ -285,6 +313,7 @@ no copyright text.
 | 2026-12-26 | Retail 17559 with 65 patches, `\SystemRoot` on the NAND. Which of the two images, and which console, wasn't noted | Played the boot animation, then hung |
 | 2026-12-26 | Retail 17559 with 67 patches, `\SystemRoot` in `Filesystems\17559` on the hard drive. Image and console not noted | **Booted to the dashboard** |
 | 2026-12-26 | Retail 17559 with the 17489 devkit fonts in place of its own. Image and console not noted | **The fonts work** |
+| 2026-12-26 | Retail 17559 from flash, slot 2 set (65 patches), on a console with 17559 in patch slot 2. Which of the two images wasn't noted | **Boots fine** |
 
 So the SB, SD, hypervisor and kernel all work. The first run most likely hung because the kernel loaded the NAND's
 `xam.xex`, from another version: the redirect was the only change between the two.
