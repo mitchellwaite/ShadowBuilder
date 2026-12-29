@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from shadowbuilder.image import Bootloaders, build_image, read_keys
+from shadowbuilder.image import Bootloaders, build_image, is_unpacked, read_keys
 from shadowbuilder.patching import parse_patches
 
 BOOTLOADER_FILES = [Path("bootloaders") / name for name in ("sb.bin", "sc.bin", "sd.bin")]
@@ -27,7 +27,7 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "kernel",
         type=existing_file,
-        help="SE or CE blob (hypervisor and kernel)",
+        help="CE, SE, S5 or S4 blob (hypervisor and kernel), compressed or decompressed",
     )
     parser.add_argument(
         "-p",
@@ -68,13 +68,12 @@ def run(args: argparse.Namespace) -> None:
     if args.patches:
         patches = parse_patches(args.patches.read_bytes(), str(args.patches))
 
-    image = build_image(
-        args.kernel.read_bytes(), patches, loaders, keys, args.patch_sb, str(args.kernel)
-    )
+    kernel = args.kernel.read_bytes()
+    image = build_image(kernel, patches, loaders, keys, args.patch_sb, str(args.kernel))
     args.output.write_bytes(image)
 
     signed = "signed" if keys.signing else f"not signed, as {SIGNING_KEY_FILE} is missing"
-    print(f"Kernel:  {args.kernel}")
+    print(f"Kernel:  {args.kernel}{', already decompressed' if is_unpacked(kernel) else ''}")
     print(f"Patches: {len(patches)}")
     print(f"SB:      {'patched' if args.patch_sb else 'stock'}")
     print(f"SD:      patched, {signed}")

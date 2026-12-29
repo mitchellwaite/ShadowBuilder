@@ -68,13 +68,22 @@ LOADERS = make_loaders()
 UNPACKED = b"\x5E\x4E" + random.Random(7).randbytes(0x9000) + bytes(0x3000)
 
 
-def make_kernel(magic: bytes = b"SE", unknown: int = 0) -> bytes:
+def make_kernel(magic: bytes = b"SE", unknown: int = 0, build: int = 17489) -> bytes:
     packed = lzx.compress(UNPACKED)
-    header = magic + struct.pack(">3H2I", 17489, 0x8000, 0, 0, 0x30 + len(packed))
+    header = magic + struct.pack(">3H2I", build, 0x8000, 0, 0, 0x30 + len(packed))
     return header + bytes(24) + struct.pack(">2I", len(UNPACKED), unknown) + packed
 
 
 KERNEL = make_kernel()
+
+
+def make_unpacked(magic: bytes = b"\x5E\x4E", build: int = 17489) -> bytes:
+    """A decompressed kernel, with a hypervisor's entry point and size."""
+    header = magic + struct.pack(">3H2I", build, 0x8000, 0x21E, 0x100, 0x40000)
+    hypervisor = (header + random.Random(8).randbytes(0x9000)).ljust(0x40000, b"\0")
+    return hypervisor + b"MZ" + random.Random(9).randbytes(0x1000) + bytes(0x3000)
+
+
 PATCHES = [(0x100, b"\x60\0\0\0"), (0x8000, b"PATCHED!")]
 
 
@@ -117,10 +126,45 @@ class BuildTests(ImageTestCase):
         unpacked = image.unpack_kernel(split(data)[3], "")
         self.assertEqual(unpacked, apply_patches(UNPACKED, PATCHES, ""))
 
-    def test_ce_becomes_se(self):
-        for patches in ([], PATCHES):
-            data = image.build_image(make_kernel(b"CE"), patches, LOADERS, KEYS, False)
-            self.assertEqual(split(data)[3][:4], b"SE" + struct.pack(">H", 17489))
+    def test_keeps_the_header(self):
+        for magic, build in (
+            (b"CE", 17489),
+            (b"SE", 17489),
+            (b"S5", 1838),
+            (b"S5", 0),
+            (b"S4", 0),
+            (b"\x03\x34", 0),
+        ):
+            for patches in ([], PATCHES):
+                with self.subTest(magic=magic, build=build, patches=len(patches)):
+                    kernel = make_kernel(magic, build=build)
+                    data = image.build_image(kernel, patches, LOADERS, KEYS, False)
+                    self.assertEqual(split(data)[3][:0xC], kernel[:0xC])
+
+    def test_decompressed_kernel(self):
+        for magic, build, header in (
+            (b"\x4E\x4E", 17559, b"CE" + struct.pack(">2H", 17559, 0x8000)),
+            (b"\x5E\x4E", 17489, b"SE" + struct.pack(">2H", 17489, 0x8000)),
+            (b"\x5E\x3E", 1838, b"S5" + struct.pack(">2H", 1838, 0x8000)),
+            (b"\xEE\x3E", 1746, b"S5" + bytes(4)),
+            (b"\xEE\x3E", 1640, b"\x03\x34" + bytes(4)),
+        ):
+            for patches in ([], PATCHES):
+                with self.subTest(magic=magic, build=build, patches=len(patches)):
+                    kernel = make_unpacked(magic, build)
+                    stage = split(image.build_image(kernel, patches, LOADERS, KEYS, False))[3]
+                    self.assertEqual(stage[:0xC], header + bytes(6))
+                    unpacked = image.unpack_kernel(stage, "")
+                    self.assertEqual(unpacked, apply_patches(kernel, patches, ""))
+
+    def test_decompressed_matches_compressed(self):
+        kernel = make_unpacked()
+        compressed = split(image.build_image(kernel, [], LOADERS, KEYS, False))[3]
+        stages = [
+            split(image.build_image(data, PATCHES, LOADERS, KEYS, False))
+            for data in (kernel, compressed)
+        ]
+        self.assertEqual(*stages)
 
     def test_header(self):
         data = image.build_image(KERNEL, [], LOADERS, KEYS, False)
@@ -162,7 +206,14 @@ class BadInputTests(ImageTestCase):
         self.check("encrypted", make_kernel(unknown=1))
 
     def test_not_a_kernel(self):
-        self.check("not a CE or SE", LOADERS.sb)
+        self.check("not a CE or SE or S5 or S4$", LOADERS.sb)
+
+    def test_s4_bootloader(self):
+        for magic in (b"S4", b"\x03\x34"):
+            self.check("has build 1746, so it's a bootloader", make_kernel(magic, build=1746))
+
+    def test_hypervisor_only(self):
+        self.check("no kernel at 0x40000", make_unpacked()[:0x40000])
 
     def test_short_kernel(self):
         self.check("size in its header", KERNEL[:-1])
@@ -204,7 +255,8 @@ class PatchTests(unittest.TestCase):
 
     def test_bundled_patches_fit(self):
         self.assertEqual(len(bundled_patches("sb_10375.bin")), 4)
-        self.assertEqual(bundled_patches("sd_12611.bin"), [(0xC68, b"\x60\0\0\0")])
+        nop = b"\x60\0\0\0"
+        self.assertEqual(bundled_patches("sd_12611.bin"), [(0xB28, nop), (0xC68, nop)])
 
 
 class CryptoTests(unittest.TestCase):
@@ -246,6 +298,14 @@ class CommandTests(ImageTestCase):
         code, output = self.run_tool("se.bin", "-p", "patches.bin", "--patch-sb")
         self.assertEqual(code, 0, output)
         self.assertIn("Patches: 1", output)
+        self.assertNotIn("decompressed", output)
+        self.assertEqual(len(split(Path("xboxromw2d.bin").read_bytes())), 4)
+
+    def test_build_decompressed(self):
+        Path("unpacked.bin").write_bytes(make_unpacked())
+        code, output = self.run_tool("unpacked.bin")
+        self.assertEqual(code, 0, output)
+        self.assertIn("unpacked.bin, already decompressed", output)
         self.assertEqual(len(split(Path("xboxromw2d.bin").read_bytes())), 4)
 
     def test_missing_files(self):

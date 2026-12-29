@@ -27,9 +27,19 @@ SIGNATURE = 0x20
 SIGNED_DATA = 0x120
 SD_KERNEL_HASH = 0x24C
 
-KERNEL_MAGICS = (b"CE", b"SE")
+# DD1 kernels are an S5, or an S4 on the oldest builds
+S4_MAGICS = (b"S4", b"\x03\x34")
+KERNEL_MAGICS = (b"CE", b"SE", b"S5", *S4_MAGICS)
 KERNEL_UNPACKED_SIZE = 0x28
 KERNEL_DATA = 0x30
+
+# Decompressed kernels start with the hypervisor's magic. This is the stage each one comes from
+UNPACKED_MAGICS = {b"\x4E\x4E": b"CE", b"\x5E\x4E": b"SE", b"\x5E\x3E": b"S5", b"\xEE\x3E": b"S5"}
+UNPACKED_KERNEL = 0x40000
+
+# The oldest DD1 kernels have no build or QFE in their S4 or S5
+OLD_DD1_MAGIC = b"\xEE\x3E"
+FIRST_S5_BUILD = 1746
 
 # The compressed sizes that SD 12611 accepts
 KERNEL_MIN_SIZE = 0x430
@@ -68,7 +78,8 @@ def stage_size(stage: bytes) -> int:
 def read_stage(data: bytes, magics: tuple[bytes, ...], name: str) -> bytes:
     """Checks a bootloader's header, zeroes its nonce and pads it to 0x10 bytes."""
     if len(data) < SIGNED_DATA or data[:2] not in magics:
-        raise BuildError(f"{name}: not a {' or '.join(magic.decode() for magic in magics)}")
+        names = " or ".join(magic.decode() for magic in magics if magic.isalnum())
+        raise BuildError(f"{name}: not a {names}")
     size = stage_size(data)
     if not SIGNED_DATA <= size <= len(data):
         raise BuildError(f"{name}: the size in its header is wrong")
@@ -92,9 +103,18 @@ def is_signed(stage: bytes, sb: bytes, salt: bytes) -> bool:
 # Kernels
 
 
-def unpack_kernel(data: bytes, name: str) -> bytes:
-    """Decompresses a CE or SE into the hypervisor and kernel."""
+def read_kernel(data: bytes, name: str) -> bytes:
+    """Checks a compressed kernel's header, as read_stage does."""
     kernel = read_stage(data, KERNEL_MAGICS, name)
+    build = STAGE_HEADER.unpack_from(kernel)[1]
+    if kernel[:2] in S4_MAGICS and build != 0:
+        raise BuildError(f"{name}: this S4 has build {build}, so it's a bootloader, not a kernel")
+    return kernel
+
+
+def unpack_kernel(data: bytes, name: str) -> bytes:
+    """Decompresses a kernel's stage into the hypervisor and kernel."""
+    kernel = read_kernel(data, name)
     unpacked_size, zero = struct.unpack_from(">2I", kernel, KERNEL_UNPACKED_SIZE)
     if zero != 0:
         raise BuildError(f"{name}: this kernel is encrypted. Decrypt it first")
@@ -104,11 +124,29 @@ def unpack_kernel(data: bytes, name: str) -> bytes:
         raise BuildError(f"{name}: can't decompress it: {error}") from error
 
 
+def is_unpacked(data: bytes) -> bool:
+    """Tells if a kernel is already decompressed."""
+    return data[:2] in UNPACKED_MAGICS
+
+
+def make_kernel_header(unpacked: bytes, name: str) -> bytes:
+    """Checks a decompressed kernel, and makes the header its stage had."""
+    if unpacked[UNPACKED_KERNEL : UNPACKED_KERNEL + 2] != b"MZ":
+        raise BuildError(f"{name}: no kernel at 0x{UNPACKED_KERNEL:X}, after the hypervisor")
+    # Keep the build and QFE. The rest is only for the hypervisor
+    magic, version = UNPACKED_MAGICS[unpacked[:2]], unpacked[2:6]
+    if unpacked[:2] == OLD_DD1_MAGIC:
+        if int.from_bytes(version[:2], "big") < FIRST_S5_BUILD:
+            magic = b"\x03\x34"
+        version = bytes(4)
+    return (magic + version).ljust(KERNEL_DATA, b"\0")
+
+
 def pack_kernel(original: bytes, unpacked: bytes) -> bytes:
-    """Compresses a kernel into an SE, with the original's build and flags."""
+    """Compresses a kernel, with the original's magic, build and flags."""
     packed = lzx.compress(unpacked)
     size = KERNEL_DATA + len(packed)
-    header = b"SE" + original[2:0xC] + struct.pack(">I", size) + bytes(0x10)
+    header = original[:0xC] + struct.pack(">I", size) + bytes(0x10)
     header += original[0x20:KERNEL_UNPACKED_SIZE] + struct.pack(">2I", len(unpacked), 0)
     return header + packed + bytes(-size % 0x10)
 
@@ -195,18 +233,23 @@ def make_image(sb: bytes, sc: bytes, sd: bytes, kernel: bytes, one_bl_key: bytes
 
 
 def split_image(image: bytes, one_bl_key: bytes) -> list[bytes]:
-    """Decrypts an image into its SB, SC, SD and SE."""
+    """Decrypts an image into its SB, SC, SD and kernel."""
     if struct.unpack_from(">H", image)[0] != IMAGE_MAGIC:
         raise BuildError("not a shadowboot image")
     (offset,) = struct.unpack_from(">I", image, 8)
     stages = []
     key = one_bl_key
-    for name in (b"SB", b"SC", b"SD", b"SE"):
+    for name, magics in (
+        ("SB", (b"SB",)),
+        ("SC", (b"SC",)),
+        ("SD", (b"SD",)),
+        ("kernel", KERNEL_MAGICS),
+    ):
         header = STAGE_HEADER.unpack_from(image, offset)
-        if header[0] != name:
-            raise BuildError(f"no {name.decode()} at 0x{offset:X}")
+        if header[0] not in magics:
+            raise BuildError(f"no {name} at 0x{offset:X}")
         end = offset + align(header[5], 0x10)
-        key = crypto.stage_key(bytes(0x10) if name == b"SC" else key, header[6])
+        key = crypto.stage_key(bytes(0x10) if name == "SC" else key, header[6])
         body = crypto.rc4(key, image[offset + 0x20 : end])
         stages.append(image[offset : offset + 0x10] + bytes(0x10) + body)
         offset = end
@@ -221,8 +264,8 @@ def check_image(image: bytes, unpacked: bytes, keys: Keys) -> None:
     if keys.signing and not is_signed(sd, sb, crypto.SD_SALT):
         raise BuildError("the finished image's SD signature is wrong")
     if sd[SD_KERNEL_HASH : SD_KERNEL_HASH + 0x14] != kernel_hash(kernel):
-        raise BuildError("the finished image's SE hash is wrong")
-    if unpack_kernel(kernel, "the finished image's SE") != unpacked:
+        raise BuildError("the finished image's kernel hash is wrong")
+    if unpack_kernel(kernel, "the finished image's kernel") != unpacked:
         raise BuildError("the finished image's kernel is wrong")
 
 
@@ -238,20 +281,23 @@ def build_image(
         raise BuildError("a stock SB only boots a signed SD, and there's no signing key")
     loaders = check_bootloaders(loaders)
 
-    unpacked = unpack_kernel(kernel, name)
-    if patches:
+    if is_unpacked(kernel):
+        header, unpacked = make_kernel_header(kernel, name), kernel
+    else:
+        header, unpacked = kernel, unpack_kernel(kernel, name)
+    if patches or is_unpacked(kernel):
         unpacked = apply_patches(unpacked, patches, "kernel patches")
-        se = pack_kernel(kernel, unpacked)
+        packed = pack_kernel(header, unpacked)
     else:
         # Keep the original compression
-        se = b"SE" + read_stage(kernel, KERNEL_MAGICS, name)[2:]
-    check_kernel_size(se)
+        packed = read_kernel(kernel, name)
+    check_kernel_size(packed)
 
     sb = loaders.sb
     if patch_sb:
         sb = apply_patches(sb, bundled_patches(SB_PATCHES), SB_PATCHES)
-    sd = make_sd(loaders.sd, se, keys.signing)
+    sd = make_sd(loaders.sd, packed, keys.signing)
 
-    image = make_image(sb, loaders.sc, sd, se, keys.one_bl)
+    image = make_image(sb, loaders.sc, sd, packed, keys.one_bl)
     check_image(image, unpacked, keys)
     return image

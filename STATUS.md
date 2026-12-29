@@ -1,13 +1,17 @@
 # Status
 
-## Now (2026-12-26)
+## Now (2026-12-28)
 
 The tool builds complete images, and **retail 17559 boots on a console, from the hard drive or from flash.** The hard
 drive image that booted was an earlier one. The latest also loads `bootanim.xex`, `launch.xex` and the `.xexp1` and
 `.xttp1` patches from there, and has no recorded run yet. The flash image that booted is for consoles with 17559 in
 patch slot 2.
 
-- Decompresses a CE or SE, patches it, and compresses it again as an SE
+- Decompresses a CE, SE, S5 or S4, patches it, and compresses it again
+- Takes a kernel that's already decompressed, and skips that step. No image built this way has been run yet
+- Keeps the kernel's magic. A CE used to be written as an SE, which is how the 17559 images that booted were built. No
+  image with a CE has been run yet
+- Builds images with [DD1 kernels](#dd1-kernels), and patches the SD to accept their S5 or S4. None has been run yet
 - Patches the SD, updates its SE hash, and signs it when `SB_priv.bin` is there
 - Patches the SB with `--patch-sb`
 - Reads each finished image back and checks its signatures, SE hash and kernel before writing it
@@ -16,7 +20,8 @@ patch slot 2.
 
 1. Boot the latest [17559 images](#17559-images), with the files from `flashfs-17559-shadowboot` in `Filesystems\17559`
    on the hard drive.
-2. Maybe compress better. Recompressed kernels are about 8% bigger than the originals. 17489 comes out at 0xCA866, and
+2. See if a DD1 kernel boots on a DD2 console. It needs its own patches, as the ones for the DD2 kernels don't fit.
+3. Maybe compress better. Recompressed kernels are about 8% bigger than the originals. 17489 comes out at 0xCA866, and
    the SD's limit is 0xF0000.
 
 ## Decisions
@@ -31,8 +36,27 @@ patch slot 2.
 - **No signing key**: with `--patch-sb` the SD is left unsigned, as that SB skips the check. Otherwise it's an error.
 - **XeBuild's full patch files** are refused, as they also hold bootloader patches (below).
 - **Encrypted kernels** are refused.
+- **Decompressed kernels** are detected by their magic, with no option for it. A hypervisor without its kernel is
+  refused.
+- **The kernel's stage** is written as the kind it came in as. A decompressed kernel becomes a CE for retail, an SE for
+  devkit, and an S5 or S4 for DD1.
+- **An S4** is only taken as a kernel if its build is 0. A decompressed `EE3E` kernel becomes an S4 before build 1746,
+  and an S5 from then on. Only 1640 and 1746 have been seen, so where it changes between them is a guess.
 
 ## Checks
+
+Done on 2026-12-28, for decompressed and DD1 kernels:
+
+- 46 unit tests pass on Python 3.13 and 3.15.
+- DD1 1640, 1746 and 1838, and DD2 1838, 1888, 12387, 17489, 17559 and 17700 were each built from the compressed and the
+  decompressed file, with the same two test patches and the tests' made-up bootloaders. The compressed files keep their
+  header, and the decompressed ones give the same stage, apart from 17559's QFE: 0x8000 in the compressed file used, and
+  0 in the decompressed one. The [17559 images](#17559-images) have 0 as well.
+- Before the kernel's magic was kept, 1839 and 15574 matched as well, and decompressed 6717 and 9199 built. All of them
+  were under the SD's size limit.
+- The 4BLs of DD1 1746 and 1838, which are S4s too, are refused.
+- DD1 1640, 1746 and 1838 also build with the stock SB 10375, SC 17489 and SD 12611, with a made-up 1BL key and an
+  unsigned SD. Only the two patches change the SD's code, and the kernels pass its other header checks.
 
 Done on 2026-12-26:
 
@@ -125,10 +149,11 @@ line 2 to be zero, or it's panic 0xA0.
 
 | Offset | Stock | Patched | What it does |
 |---|---|---|---|
+| 0xB28 | `409A0028` | `60000000` | Skips the SE magic check (panic 0xB2), so an S5 or S4 can run |
 | 0xC68 | `48000259` | `60000000` | Skips the SE hash check (panic 0xB3) |
 
-This is `sd_shadowboot.bin` for 12611 in xbox360_xebuild_patches. The tool updates the hash as well, so the check would
-pass without it.
+This is `sd_shadowboot.bin` for 12611 in xbox360_xebuild_patches. The tool updates the hash as well, so that check would
+pass without its patch. The SE's size and entry point are still checked, and also panic with 0xB2.
 
 Fuse and update slot patches aren't needed. The SD skips those checks when the shadowboot flag (0x200) is set in its
 header, at 0xCB0.
@@ -171,8 +196,8 @@ Checked by running the hypervisor's own code for these steps in a small interpre
 
 - Use `khv_17559_shadowboot.bin`. The other sets don't have these fixes, and `glitch2m` also reads virtual fuses from
   the console's NAND.
-- Retail 17559 only comes as an update to 1888, so there's no CE to start from. `xenon-bltool compress` makes one from a
-  decompressed 17559.
+- Retail 17559 only comes as an update to 1888, so there's no CE to start from. Give the tool a decompressed 17559
+  instead. The images below used a CE made from one with `xenon-bltool compress`.
 - The other places that treat a test kit differently don't matter here. The base set already replaces the four
   HvxSecurity functions and `XeKeysConsoleSignatureVerification`.
 - A devkit keyvault with bit 2 set at 0x1A needs a valid signature (0x7658), or it's dropped.
@@ -281,6 +306,30 @@ Checked against the 17489 files that come with J-Runner. Each section ends with 
 | Addons (`nofcrt.bin` and others) | kernel only, with no `0xFFFFFFFF` at the end |
 
 Applying a whole `patches_*.bin` to the kernel would write the bootloader patches over the hypervisor.
+
+## DD1 kernels
+
+Checked on 2026-12-28, from NAND dumps. The tool builds images with all of these. SD 12611 refuses their magics, so it
+has a [patch](#sd-12611-patches) for that. No image with one has been run yet.
+
+| Build | Compressed stage | Hypervisor magic | Size in its header | Kernel at | Decompressed |
+|---|---|---|---|---|---|
+| 1640 | S4 (`0334`) | `EE3E` | 0x4DC0 | 0x40000 | 0xF0000 |
+| 1746 | S5 (`5335`) | `EE3E` | 0x20000 | 0x40000 | 0x150000 |
+| 1838 | S5 (`5335`) | `5E3E` | 0x20000 | 0x40000 | 0x150000 |
+
+- The compressed format is the same as an SE's, and all three are under the SD's size limit.
+- The S4 and S5 headers of 1640 and 1746 have a build of 0. The hypervisor's header has the right one. The tool uses the
+  stage's build for the image's own header, and theirs in flash is 0 too.
+- SD 12611 never checks the hypervisor's magic or size, and starts it with the same code as the DD1 1838 S4. The 1640 S3
+  does it the same way, but doesn't clear HSPRG1.
+- SD 12611 writes the update's lockdown value to 0x14 in the hypervisor's header, where the 1838 S4 uses 0x1C. It's 0
+  when shadowbooting. 1838 has data at 0x14, but no DD1 hypervisor was found to read it, and DD2 1838 is the same.
+- 1640 reads the RAM size flags differently. With 512MB, later 2BLs set neither flag, which 1640 takes as 256MB.
+- The 1746 and 1838 DD1 hypervisors never read the CPU version (PVR).
+- xbox360_xebuild_patches' 1838 sets are for the DD2 kernel. At 45 of the 56 patches in `khv_1838_vfuses.bin`, and 44 of
+  the 50 in `khv_1838_vfuses_devkit.bin`, the DD1 kernel has different code.
+- Whether a DD1 kernel runs on a DD2 console isn't known.
 
 ## Existing ROMs
 

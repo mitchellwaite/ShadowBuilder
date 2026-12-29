@@ -19,7 +19,7 @@ A very simple Python tool that builds Xbox 360 shadowboot images.
 
 Inputs:
 
-- an SE or CE blob (the hypervisor and kernel);
+- a CE, SE, S5 or S4 blob (the hypervisor and kernel), compressed or already decompressed;
 - a `.bin` of XeBuild format patches for that blob;
 - a flag that says whether to patch the SB so the shadowboot runs on a test kit or retail console.
 
@@ -98,13 +98,29 @@ Each RC4 key is the first 0x10 bytes of HMAC-SHA1(parent, nonce):
 
 Order of work:
 
-1. Decompress the SE or CE. Its LZX data starts at 0x30, and its uncompressed size is at 0x28.
+1. Decompress the kernel, unless it already is. Its LZX data starts at 0x30, and its uncompressed size is at 0x28.
 2. Apply the patches. Offsets are into the decompressed data: the hypervisor is at 0, the kernel at 0x40000.
-3. Compress it again as an SE, with a new header. With no patches, keep the original compressed data.
+3. Compress it again, with the same magic, build and QFE. With no patches, keep the original compressed data if there is
+   any.
 4. Patch the SD, and write the SE's hash to it at 0x24C.
 5. Sign the SD. The signature is at 0x20 and is 0x100 bytes; the salt is `XBOX_ROM_4`.
 6. Patch the SB, if asked.
 7. Encrypt each stage and write the image.
+
+The kernel's stage is called SE here, but its magic depends on the kernel. A decompressed kernel has no stage header,
+only the hypervisor's, and its magic says which stage to write:
+
+| Kernel | Hypervisor magic | Stage | Stage's build and QFE |
+|---|---|---|---|
+| Retail | `4E4E` | CE | the hypervisor's |
+| Devkit | `5E4E` | SE | the hypervisor's |
+| DD1 1838 | `5E3E` | S5 | the hypervisor's |
+| DD1 1746 | `EE3E` | S5 | 0 |
+| DD1 1640 | `EE3E` | S4 (`0334`) | 0 |
+
+An S4 with a build is a 4BL, not a kernel. The flags, entry point and size in the hypervisor's header are its own, and
+the stage has zero for the first two. That size varies between builds, so don't use it to find the kernel. The kernel is
+always at 0x40000, and starts with `MZ`.
 
 Hashes are `XeCryptRotSumSha`. The SE's covers `[0:0x10]` and `[0x20:]`, padding included. The SD's signature covers
 `[0:0x10]` and `[0x120:]`.
@@ -113,6 +129,7 @@ The SE hash is inside the signed part of the SD, so any change to the SE means s
 
 What SD 12611 needs from the SE:
 
+- a magic that ends in `345`, which CE and SE do but S5 and S4 don't. The patched SD takes any magic;
 - a compressed size from 0x430 to 0xF0000, header included;
 - the exact size in its header, before padding: the decompressor must use up every byte;
 - zero at 0x2C, as anything else means the kernel is still encrypted.

@@ -22,7 +22,7 @@ python -m shadowbuilder <kernel> [--patches PATCHES] [--patch-sb] [-o OUTPUT]
 
 | Argument | Meaning |
 |---|---|
-| `kernel` | SE or CE blob: the compressed hypervisor and kernel, decrypted |
+| `kernel` | CE, SE, S5 or S4 blob: the hypervisor and kernel, decrypted. It can be compressed or already decompressed |
 | `-p`, `--patches` | `.bin` of XeBuild format patches to apply to the kernel |
 | `-s`, `--patch-sb` | Patch the SB so the shadowboot runs on a test kit or retail console |
 | `-o`, `--output` | Output ROM. Default: `xboxromw2d.bin` |
@@ -32,6 +32,17 @@ For example, a patched 17489 kernel for a retail console:
 ```
 python -m shadowbuilder se_17489.bin --patches khv_17489.bin --patch-sb
 ```
+
+The tool detects what kind of kernel it has by itself, and writes it to the ROM as the same kind:
+
+| Kernel | Written as |
+|---|---|
+| Retail | CE |
+| Devkit | SE |
+| DD1 | S5, or S4 for builds before 1746 |
+
+A decompressed file must hold the hypervisor and the kernel together, as `xenon-bltool decompress` writes them. An S4 is
+only taken if its build is 0, as in later builds the S4 is a bootloader.
 
 Which build a console needs:
 
